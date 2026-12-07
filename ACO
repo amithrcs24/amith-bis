@@ -1,0 +1,131 @@
+import math
+import random
+
+
+def calculate_distance(stop1, stop2):
+    """Calculates Euclidean distance between two (x, y) bus stops."""
+    return math.hypot(stop2[0] - stop1[0], stop2[1] - stop1[1])
+
+
+def create_distance_matrix(stops):
+    """Precomputes a 2D list of distances between all pairs of stops."""
+    n = len(stops)
+    matrix = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                matrix[i][j] = calculate_distance(stops[i], stops[j])
+    return matrix
+
+
+def ant_colony_bus_routing(
+    stops,
+    num_ants=15,
+    iterations=100,
+    alpha=1.0,  # Pheromone importance
+    beta=2.0,  # Distance (heuristic) importance
+    evaporation=0.5,  # Pheromone evaporation rate (0 to 1)
+    q=100.0,  # Pheromone deposit factor
+):
+    num_stops = len(stops)
+    dist_matrix = create_distance_matrix(stops)
+
+    # Initialize pheromones uniformly across all edges
+    pheromones = [[1.0] * num_stops for _ in range(num_stops)]
+
+    best_route = None
+    best_distance = float("inf")
+
+    for _ in range(iterations):
+        all_routes = []
+        all_distances = []
+
+        # 1. Construct routes for each ant
+        for _ in range(num_ants):
+            start_stop = random.randint(0, num_stops - 1)
+            visited = [start_stop]
+            unvisited = set(range(num_stops)) - {start_stop}
+            total_dist = 0.0
+
+            current = start_stop
+            while unvisited:
+                # Calculate transition probabilities to unvisited stops
+                probabilities = []
+                candidates = list(unvisited)
+
+                for next_stop in candidates:
+                    tau = pheromones[current][next_stop] ** alpha
+                    # Add tiny value to prevent division by zero if stops overlap
+                    dist = dist_matrix[current][next_stop] + 1e-10
+                    eta = (1.0 / dist) ** beta
+                    probabilities.append(tau * eta)
+
+                # Roulette wheel selection
+                total_prob = sum(probabilities)
+                r = random.uniform(0, total_prob)
+                cumulative = 0.0
+                chosen_stop = candidates[-1]
+
+                for stop, prob in zip(candidates, probabilities):
+                    cumulative += prob
+                    if r <= cumulative:
+                        chosen_stop = stop
+                        break
+
+                total_dist += dist_matrix[current][chosen_stop]
+                visited.append(chosen_stop)
+                unvisited.remove(chosen_stop)
+                current = chosen_stop
+
+            # Complete the bus loop by returning to the starting depot
+            total_dist += dist_matrix[current][start_stop]
+            visited.append(start_stop)
+
+            all_routes.append(visited)
+            all_distances.append(total_dist)
+
+            # Track the best overall route found
+            if total_dist < best_distance:
+                best_distance = total_dist
+                best_route = visited
+
+        # 2. Evaporate existing pheromones
+        for i in range(num_stops):
+            for j in range(num_stops):
+                pheromones[i][j] *= 1.0 - evaporation
+
+        # 3. Deposit new pheromones based on route quality
+        for route, dist in zip(all_routes, all_distances):
+            deposit = q / dist
+            for i in range(len(route) - 1):
+                u, v = route[i], route[i + 1]
+                pheromones[u][v] += deposit
+                pheromones[v][u] += deposit  # Symmetric undirected roads
+
+    return best_route, best_distance
+
+
+# --- Example Usage ---
+if __name__ == "__main__":
+    # Coordinates (x, y) representing bus stops (Stop 0 is the main depot)
+    bus_stops = [
+        (0, 0),  # Stop 0 (Depot)
+        (2, 4),  # Stop 1
+        (5, 2),  # Stop 2
+        (6, 6),  # Stop 3
+        (8, 3),  # Stop 4
+        (3, 7),  # Stop 5
+        (1, 5),  # Stop 6
+        (7, 1),  # Stop 7
+    ]
+
+    route, distance = ant_colony_bus_routing(
+        bus_stops, num_ants=20, iterations=150
+    )
+
+    # Rotate route so it always starts and ends at Stop 0 (Depot) for clean display
+    depot_idx = route.index(0)
+    ordered_route = route[depot_idx:-1] + route[:depot_idx] + [0]
+
+    print(f"Optimal Bus Route: {' -> '.join(map(str, ordered_route))}")
+    print(f"Total Route Distance: {distance:.2f} units")
