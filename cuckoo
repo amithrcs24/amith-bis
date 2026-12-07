@@ -1,0 +1,187 @@
+import math
+import random
+
+# ==========================================
+# 1. TRAFFIC SIMULATION / OBJECTIVE FUNCTION
+# ==========================================
+def calculate_traffic_delay(green_times, arrival_rates, saturation_flow, cycle_length):
+    """
+    Calculates total delay (in vehicle-seconds) across all intersections 
+    using a simplified Webster's delay model. Lower is better.
+    """
+    total_delay = 0.0
+    
+    for i in range(len(green_times)):
+        g = green_times[i]
+        q = arrival_rates[i]      # Vehicles arriving per second
+        s = saturation_flow[i]    # Max vehicles passing per second during green
+        c = cycle_length
+        
+        # Effective green ratio
+        g_ratio = g / c
+        
+        # Capacity of the intersection phase
+        capacity = s * g_ratio
+        
+        # Degree of saturation (x = arrival / capacity)
+        # Penalize heavily if arrivals exceed capacity (oversaturated / gridlock)
+        if capacity <= q:
+            penalty = 10000.0 * (q - capacity + 1)
+            total_delay += penalty
+        else:
+            x = q / capacity
+            # Uniform delay component (Webster's formula approximation)
+            uniform_delay = (0.5 * c * ((1 - g_ratio) ** 2)) / (1 - (g_ratio * x))
+            # Overflow/random delay penalty as saturation approaches 1.0
+            overflow_delay = (x ** 2) / (2 * q * (1 - x))
+            
+            intersection_delay = (uniform_delay + overflow_delay) * q * c
+            total_delay += intersection_delay
+            
+    return total_delay
+
+# ==========================================
+# 2. CUCKOO SEARCH HELPER FUNCTIONS
+# ==========================================
+def levy_flight(beta=1.5):
+    """
+    Generates a step size using Mantegna's algorithm for Levy flights
+    without external libraries like scipy or numpy.
+    """
+    num = math.gamma(1 + beta) * math.sin(math.pi * beta / 2)
+    den = math.gamma((1 + beta) / 2) * beta * (2 ** ((beta - 1) / 2))
+    sigma_u = (num / den) ** (1 / beta)
+    
+    u = random.gauss(0, sigma_u)
+    v = random.gauss(0, 1)
+    
+    step = u / (abs(v) ** (1 / beta))
+    return step
+
+def apply_bounds(nest, min_green, max_green):
+    """Ensures green light durations stay within realistic operational bounds."""
+    return [max(min_green, min(max_green, val)) for val in nest]
+
+# ==========================================
+# 3. CUCKOO SEARCH OPTIMIZER
+# ==========================================
+def cuckoo_search_traffic(
+    n_nests=25, 
+    n_iterations=200, 
+    pa=0.25, 
+    alpha=0.5,
+    min_green=15.0, 
+    max_green=90.0,
+    arrival_rates=None,
+    saturation_flow=None,
+    cycle_length=120.0
+):
+    dim = len(arrival_rates)
+    
+    # Initialize nests randomly within bounds
+    nests = [
+        [random.uniform(min_green, max_green) for _ in range(dim)]
+        for _ in range(n_nests)
+    ]
+    
+    # Evaluate initial fitness
+    fitness = [
+        calculate_traffic_delay(nest, arrival_rates, saturation_flow, cycle_length)
+        for nest in nests
+    ]
+    
+    # Find initial best solution
+    best_idx = fitness.index(min(fitness))
+    best_nest = list(nests[best_idx])
+    best_fitness = fitness[best_idx]
+    
+    # Main optimization loop
+    for iteration in range(n_iterations):
+        
+        # 1. Generate new solutions via Levy flights
+        for i in range(n_nests):
+            new_nest = []
+            for d in range(dim):
+                step = levy_flight(beta=1.5)
+                # Move towards/around the current best solution
+                step_size = alpha * step * (nests[i][d] - best_nest[d])
+                new_val = nests[i][d] + step_size
+                new_nest.append(new_val)
+                
+            new_nest = apply_bounds(new_nest, min_green, max_green)
+            new_fitness = calculate_traffic_delay(new_nest, arrival_rates, saturation_flow, cycle_length)
+            
+            # Choose a random nest j to compare against
+            j = random.randint(0, n_nests - 1)
+            if new_fitness < fitness[j]:
+                nests[j] = new_nest
+                fitness[j] = new_fitness
+                
+        # 2. Abandon a fraction (pa) of worse nests and build new ones
+        # Sort nests by fitness (ascending, since we minimize delay)
+        combined = sorted(zip(fitness, nests), key=lambda x: x[0])
+        fitness = [x[0] for x in combined]
+        nests = [x[1] for x in combined]
+        
+        num_abandon = int(pa * n_nests)
+        for i in range(n_nests - num_abandon, n_nests):
+            # Generate new nest via biased random walk
+            r1 = random.randint(0, n_nests - 1)
+            r2 = random.randint(0, n_nests - 1)
+            step_scale = random.random()
+            
+            new_nest = [
+                nests[i][d] + step_scale * (nests[r1][d] - nests[r2][d])
+                for d in range(dim)
+            ]
+            new_nest = apply_bounds(new_nest, min_green, max_green)
+            nests[i] = new_nest
+            fitness[i] = calculate_traffic_delay(new_nest, arrival_rates, saturation_flow, cycle_length)
+            
+        # 3. Update global best
+        current_best_idx = fitness.index(min(fitness))
+        if fitness[current_best_idx] < best_fitness:
+            best_fitness = fitness[current_best_idx]
+            best_nest = list(nests[current_best_idx])
+            
+    return best_nest, best_fitness
+
+# ==========================================
+# 4. EXECUTION EXAMPLE
+# ==========================================
+if __name__ == "__main__":
+    random.seed(42)  # For reproducible results
+    
+    # Traffic scenario for 4 intersections:
+    # Arrival rates (vehicles/sec) - e.g., Intersection 2 is heavily congested
+    arrivals = [0.25, 0.45, 0.20, 0.35] 
+    # Saturation flow (max vehicles/sec when light is green)
+    sat_flow = [0.60, 0.65, 0.55, 0.60] 
+    cycle = 120.0  # Total traffic light cycle in seconds
+    
+    # Calculate baseline delay (equal green time of 45s for all intersections)
+    baseline_green = [45.0, 45.0, 45.0, 45.0]
+    baseline_delay = calculate_traffic_delay(baseline_green, arrivals, sat_flow, cycle)
+    
+    # Run Cuckoo Search optimization
+    optimal_green, min_delay = cuckoo_search_traffic(
+        n_nests=30,
+        n_iterations=300,
+        pa=0.25,
+        alpha=0.1,
+        min_green=15.0,
+        max_green=95.0,
+        arrival_rates=arrivals,
+        saturation_flow=sat_flow,
+        cycle_length=cycle
+    )
+    
+    print("--- TRAFFIC SIGNAL OPTIMIZATION RESULTS ---")
+    print(f"Baseline Green Times (sec): {[round(g, 2) for g in baseline_green]}")
+    print(f"Baseline Total Delay:       {baseline_delay:.2f} vehicle-seconds\n")
+    
+    print(f"Optimized Green Times (sec): {[round(g, 2) for g in optimal_green]}")
+    print(f"Optimized Total Delay:       {min_delay:.2f} vehicle-seconds")
+    
+    improvement = ((baseline_delay - min_delay) / baseline_delay) * 100
+    print(f"Delay Reduction:             {improvement:.2f}%")
