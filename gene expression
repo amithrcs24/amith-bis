@@ -1,0 +1,183 @@
+import random
+import math
+
+# ==========================================
+# 1. CONFIGURATION & PROBLEM SETUP
+# ==========================================
+# Sample Dataset: (study_hours, sleep_hours, practice_tests) -> actual_test_score
+DATASET = [
+    (2.0, 5.0, 1, 55.0),
+    (5.0, 7.0, 3, 78.0),
+    (8.0, 8.0, 5, 95.0),
+    (1.0, 4.0, 0, 42.0),
+    (6.0, 6.0, 4, 82.0),
+    (4.0, 8.0, 2, 74.0),
+    (9.0, 7.0, 6, 98.0),
+    (3.0, 5.0, 1, 60.0),
+]
+
+# GEP Symbol Definitions
+FUNCTIONS = {
+    '+': (2, lambda x, y: x + y),
+    '-': (2, lambda x, y: x - y),
+    '*': (2, lambda x, y: x * y),
+    '/': (2, lambda x, y: x / y if abs(y) > 1e-6 else 1.0), # Protected division
+}
+TERMINALS = ['study', 'sleep', 'tests', '1.0', '2.0', '5.0', '10.0']
+
+HEAD_LENGTH = 6          # Length of the gene's head (can contain functions & terminals)
+MAX_ARITY = 2            # Max arguments any function takes
+TAIL_LENGTH = HEAD_LENGTH * (MAX_ARITY - 1) + 1  # Guarantees valid syntax trees
+GENE_LENGTH = HEAD_LENGTH + TAIL_LENGTH
+
+POP_SIZE = 60
+GENERATIONS = 150
+MUTATION_RATE = 0.1
+CROSSOVER_RATE = 0.7
+
+
+# ==========================================
+# 2. GENE EXPRESSION ENGINE
+# ==========================================
+class Node:
+    """Represents a node in the decoded expression tree."""
+    def __init__(self, symbol):
+        self.symbol = symbol
+        self.children = []
+
+def generate_random_gene():
+    """Creates a valid GEP chromosome (head + tail)."""
+    head = [random.choice(list(FUNCTIONS.keys()) + TERMINALS) for _ in range(HEAD_LENGTH)]
+    tail = [random.choice(TERMINALS) for _ in range(TAIL_LENGTH)]
+    return head + tail
+
+def decode_gene_to_tree(gene):
+    """Translates a linear gene into a hierarchical expression tree (Karva notation)."""
+    root = Node(gene[0])
+    queue = [root]
+    idx = 1
+
+    while queue and idx < len(gene):
+        current = queue.pop(0)
+        if current.symbol in FUNCTIONS:
+            arity, _ = FUNCTIONS[current.symbol]
+            for _ in range(arity):
+                if idx < len(gene):
+                    child = Node(gene[idx])
+                    current.children.append(child)
+                    queue.append(child)
+                    idx += 1
+    return root
+
+def evaluate_tree(node, variables):
+    """Recursively computes the mathematical value of the expression tree."""
+    if node.symbol in FUNCTIONS:
+        _, func = FUNCTIONS[node.symbol]
+        args = [evaluate_tree(child, variables) for child in node.children]
+        return func(*args)
+    elif node.symbol in variables:
+        return variables[node.symbol]
+    else:
+        return float(node.symbol)
+
+def tree_to_string(node):
+    """Formats the expression tree into a human-readable math equation."""
+    if node.symbol in FUNCTIONS:
+        left = tree_to_string(node.children[0])
+        right = tree_to_string(node.children[1])
+        return f"({left} {node.symbol} {right})"
+    return node.symbol
+
+
+# ==========================================
+# 3. FITNESS & EVOLUTIONARY OPERATORS
+# ==========================================
+def calculate_fitness(gene):
+    """Evaluates how well the gene predicts test scores (higher is better)."""
+    tree = decode_gene_to_tree(gene)
+    total_squared_error = 0.0
+
+    for study, sleep, tests, target_score in DATASET:
+        vars_dict = {'study': study, 'sleep': sleep, 'tests': tests}
+        try:
+            predicted = evaluate_tree(tree, vars_dict)
+            # Cap extreme overflow values
+            if math.isnan(predicted) or math.isinf(predicted) or abs(predicted) > 1e6:
+                return 0.0
+            total_squared_error += (predicted - target_score) ** 2
+        except Exception:
+            return 0.0
+
+    mse = total_squared_error / len(DATASET)
+    # Convert MSE into a fitness score between 0 and 1000
+    return 1000.0 / (1.0 + mse)
+
+def mutate(gene):
+    """Randomly alters symbols while respecting head/tail constraints."""
+    mutated = gene[:]
+    for i in range(len(mutated)):
+        if random.random() < MUTATION_RATE:
+            if i < HEAD_LENGTH:
+                mutated[i] = random.choice(list(FUNCTIONS.keys()) + TERMINALS)
+            else:
+                mutated[i] = random.choice(TERMINALS)
+    return mutated
+
+def crossover(parent1, parent2):
+    """One-point recombination between two parent genes."""
+    if random.random() < CROSSOVER_RATE:
+        point = random.randint(1, GENE_LENGTH - 1)
+        return parent1[:point] + parent2[point:], parent2[:point] + parent1[point:]
+    return parent1[:], parent2[:]
+
+
+# ==========================================
+# 4. MAIN EVOLUTION & OPTIMIZATION LOOP
+# ==========================================
+def run_gep_optimization():
+    population = [generate_random_gene() for _ in range(POP_SIZE)]
+    best_gene = None
+    best_fitness = -1.0
+
+    for gen in range(GENERATIONS):
+        scored_pop = [(calculate_fitness(g), g) for g in population]
+        scored_pop.sort(key=lambda x: x[0], reverse=True)
+
+        if scored_pop[0][0] > best_fitness:
+            best_fitness = scored_pop[0][0]
+            best_gene = scored_pop[0][1]
+
+        # Elitism: carry forward top 2 individuals unchanged
+        next_population = [scored_pop[0][1], scored_pop[1][1]]
+
+        # Tournament selection & reproduction
+        while len(next_population) < POP_SIZE:
+            p1 = max(random.sample(scored_pop, 4), key=lambda x: x[0])[1]
+            p2 = max(random.sample(scored_pop, 4), key=lambda x: x[0])[1]
+            c1, c2 = crossover(p1, p2)
+            next_population.append(mutate(c1))
+            if len(next_population) < POP_SIZE:
+                next_population.append(mutate(c2))
+
+        population = next_population
+
+    best_tree = decode_gene_to_tree(best_gene)
+    print(f"Best Fitness: {best_fitness:.2f} / 1000")
+    print(f"Evolved Score Formula: {tree_to_string(best_tree)}\n")
+    
+    # Use the evolved formula to find optimal study habits (Grid Search)
+    best_predicted_score = -1.0
+    optimal_inputs = None
+    for study in range(1, 11):        # 1 to 10 hours
+        for sleep in range(4, 10):      # 4 to 9 hours
+            for tests in range(0, 8):   # 0 to 7 practice tests
+                score = evaluate_tree(best_tree, {'study': study, 'sleep': sleep, 'tests': tests})
+                if score <= 100.0 and score > best_predicted_score:
+                    best_predicted_score = score
+                    optimal_inputs = (study, sleep, tests)
+
+    print(f"Optimal Inputs (Study hrs, Sleep hrs, Practice tests): {optimal_inputs}")
+    print(f"Predicted Max Score: {best_predicted_score:.2f}")
+
+if __name__ == "__main__":
+    run_gep_optimization()
