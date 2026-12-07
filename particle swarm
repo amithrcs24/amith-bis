@@ -1,0 +1,145 @@
+import random
+
+def compute_histogram(image):
+    """Calculates the normalized probability histogram (0-255) of a 2D image."""
+    hist = [0] * 256
+    total_pixels = len(image) * len(image[0])
+    
+    for row in image:
+        for pixel in row:
+            hist[pixel] += 1
+            
+    return [count / total_pixels for count in hist]
+
+def otsu_fitness(thresholds, prob_hist):
+    """
+    Fitness function: Maximizes Otsu's between-class variance.
+    Thresholds are sorted integers between 1 and 254.
+    """
+    # Sort thresholds and add boundaries 0 and 256
+    bounds = [0] + sorted(int(round(t)) for t in thresholds) + [256]
+    
+    # Calculate global mean intensity
+    global_mean = sum(i * prob_hist[i] for i in range(256))
+    between_class_variance = 0.0
+    
+    for k in range(len(bounds) - 1):
+        start, end = bounds[k], bounds[k+1]
+        
+        # Probability (weight) of class k
+        weight = sum(prob_hist[i] for i in range(start, end))
+        if weight == 0:
+            continue
+            
+        # Mean intensity of class k
+        class_mean = sum(i * prob_hist[i] for i in range(start, end)) / weight
+        
+        # Add to between-class variance
+        between_class_variance += weight * ((class_mean - global_mean) ** 2)
+        
+    return between_class_variance
+
+def pso_image_segmentation(image, num_thresholds=2, num_particles=20, max_iter=50):
+    """Finds optimal thresholds using PSO and segments the image."""
+    prob_hist = compute_histogram(image)
+    
+    # PSO Hyperparameters
+    w = 0.72   # Inertia weight
+    c1 = 1.49  # Cognitive (personal) weight
+    c2 = 1.49  # Social (global) weight
+    
+    # Initialize particles (positions and velocities)
+    particles = [[random.uniform(1, 254) for _ in range(num_thresholds)] for _ in range(num_particles)]
+    velocities = [[random.uniform(-5, 5) for _ in range(num_thresholds)] for _ in range(num_particles)]
+    
+    pbest_pos = [list(p) for p in particles]
+    pbest_val = [otsu_fitness(p, prob_hist) for p in particles]
+    
+    # Initialize global best
+    best_idx = pbest_val.index(max(pbest_val))
+    gbest_pos = list(pbest_pos[best_idx])
+    gbest_val = pbest_val[best_idx]
+    
+    # Optimization Loop
+    for _ in range(max_iter):
+        for i in range(num_particles):
+            for d in range(num_thresholds):
+                r1, r2 = random.random(), random.random()
+                
+                # Update velocity
+                cognitive = c1 * r1 * (pbest_pos[i][d] - particles[i][d])
+                social = c2 * r2 * (gbest_pos[d] - particles[i][d])
+                velocities[i][d] = (w * velocities[i][d]) + cognitive + social
+                
+                # Update position and clamp within valid pixel bounds [1, 254]
+                particles[i][d] += velocities[i][d]
+                particles[i][d] = max(1.0, min(254.0, particles[i][d]))
+                
+            # Evaluate new fitness
+            fitness = otsu_fitness(particles[i], prob_hist)
+            
+            # Update personal best
+            if fitness > pbest_val[i]:
+                pbest_val[i] = fitness
+                pbest_pos[i] = list(particles[i])
+                
+                # Update global best
+                if fitness > gbest_val:
+                    gbest_val = fitness
+                    gbest_pos = list(particles[i])
+                    
+    # Final integer thresholds
+    optimal_thresholds = sorted(list(set(int(round(t)) for t in gbest_pos)))
+    
+    # Apply thresholds to segment the image
+    segmented_image = apply_thresholds(image, optimal_thresholds)
+    return optimal_thresholds, segmented_image
+
+def apply_thresholds(image, thresholds):
+    """Maps original pixel intensities to distinct segmented levels."""
+    bounds = [0] + thresholds + [256]
+    num_levels = len(bounds) - 1
+    
+    # Assign evenly spaced grayscale values (e.g., 0, 127, 255) to each region
+    level_colors = [int(i * 255 / (num_levels - 1)) for i in range(num_levels)]
+    
+    segmented = []
+    for row in image:
+        new_row = []
+        for pixel in row:
+            for k in range(num_levels):
+                if bounds[k] <= pixel < bounds[k+1]:
+                    new_row.append(level_colors[k])
+                    break
+        segmented.append(new_row)
+        
+    return segmented
+
+# --- Example Usage ---
+if __name__ == "__main__":
+    # Create a dummy 10x10 grayscale image with 3 distinct intensity regions
+    # Background (~20), Midground (~120), Foreground (~230)
+    sample_image = []
+    for r in range(10):
+        row = []
+        for c in range(10):
+            if 3 <= r <= 6 and 3 <= c <= 6:
+                row.append(random.randint(220, 240))  # Foreground object
+            elif 1 <= r <= 8 and 1 <= c <= 8:
+                row.append(random.randint(110, 130))  # Midground
+            else:
+                row.append(random.randint(10, 30))    # Dark background
+        sample_image.append(row)
+
+    # Segment into 3 regions (requires 2 thresholds)
+    thresholds, result_image = pso_image_segmentation(
+        sample_image, 
+        num_thresholds=2, 
+        num_particles=25, 
+        max_iter=40
+    )
+
+    print(f"Optimal Thresholds Found: {thresholds}\n")
+    print("Segmented Image Matrix:")
+    for row in result_image:
+        print(" ".join(f"{val:3d}" for val in row))
