@@ -1,0 +1,149 @@
+import random
+
+# ==========================================
+# 1. PURE PYTHON PPM IMAGE I/O
+# ==========================================
+def load_ppm(filepath):
+    """Reads a P3 (ASCII) PPM image into a 3D list: [height][width][R, G, B]."""
+    with open(filepath, 'r') as f:
+        tokens = f.read().split()
+    
+    assert tokens[0] == 'P3', "Only ASCII PPM (P3) format is supported."
+    width, height = int(tokens[1]), int(tokens[2])
+    max_val = int(tokens[3])
+    
+    pixels = []
+    idx = 4
+    for y in range(height):
+        row = []
+        for x in range(width):
+            r = int(int(tokens[idx]) * 255 / max_val)
+            g = int(int(tokens[idx + 1]) * 255 / max_val)
+            b = int(int(tokens[idx + 2]) * 255 / max_val)
+            row.append([r, g, b])
+            idx += 3
+        pixels.append(row)
+    return pixels, width, height
+
+def save_ppm(filepath, pixels):
+    """Saves a 3D list [height][width][R, G, B] as a P3 PPM image."""
+    height = len(pixels)
+    width = len(pixels[0])
+    with open(filepath, 'w') as f:
+        f.write(f"P3\n{width} {height}\n255\n")
+        for row in pixels:
+            row_str = " ".join(f"{p[0]} {p[1]} {p[2]}" for p in row)
+            f.write(row_str + "\n")
+
+# ==========================================
+# 2. GENETIC ALGORITHM FOR IMAGE DIFFUSION
+# ==========================================
+def create_individual(width, height):
+    """Generates a random alpha mask (values between 0.0 and 1.0)."""
+    return [[random.random() for _ in range(width)] for _ in range(height)]
+
+def calculate_fitness(mask, fg, bg, width, height):
+    """
+    Evaluates how well the blended image preserves foreground structure, 
+    retains background context, and ensures smooth spatial transitions.
+    """
+    loss = 0.0
+    for y in range(height):
+        for x in range(width):
+            alpha = mask[y][x]
+            # Blended pixel RGB
+            r = alpha * fg[y][x][0] + (1 - alpha) * bg[y][x][0]
+            g = alpha * fg[y][x][1] + (1 - alpha) * bg[y][x][1]
+            b = alpha * fg[y][x][2] + (1 - alpha) * bg[y][x][2]
+            
+            # 1. Color consistency penalty (pull towards fg in center, bg at edges)
+            dist_center = abs(x - width / 2) / (width / 2) + abs(y - height / 2) / (height / 2)
+            target_alpha = max(0.0, min(1.0, 1.0 - (dist_center * 0.5)))
+            loss += abs(alpha - target_alpha) * 50.0
+            
+            # 2. Smoothness / Diffusion penalty (penalize sharp jumps between neighbors)
+            if x > 0:
+                loss += abs(alpha - mask[y][x - 1]) * 100.0
+            if y > 0:
+                loss += abs(alpha - mask[y - 1][x]) * 100.0
+                
+    return -loss  # Higher fitness = lower loss
+
+def crossover(parent1, parent2, width, height):
+    """Uniform crossover between two alpha masks."""
+    child = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            row.append(parent1[y][x] if random.random() < 0.5 else parent2[y][x])
+        child.append(row)
+    return child
+
+def mutate(mask, width, height, mutation_rate=0.05):
+    """Applies small Gaussian-like perturbations to diffuse pixel weights."""
+    for y in range(height):
+        for x in range(width):
+            if random.random() < mutation_rate:
+                delta = random.uniform(-0.2, 0.2)
+                mask[y][x] = max(0.0, min(1.0, mask[y][x] + delta))
+    return mask
+
+def diffuse_images_ga(fg, bg, generations=100, pop_size=20):
+    height, width = len(fg), len(fg[0])
+    population = [create_individual(width, height) for _ in range(pop_size)]
+    
+    for gen in range(generations):
+        # Score and sort population (best fitness first)
+        scored = [(calculate_fitness(ind, fg, bg, width, height), ind) for ind in population]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        
+        if gen % 20 == 0:
+            print(f"Generation {gen} | Best Fitness: {scored[0][0]:.2f}")
+            
+        # Elitism: keep top 20%
+        cutoff = max(2, pop_size // 5)
+        next_gen = [ind for _, ind in scored[:cutoff]]
+        
+        # Breed the rest
+        while len(next_gen) < pop_size:
+            p1 = random.choice(next_gen)
+            p2 = random.choice(next_gen)
+            child = crossover(p1, p2, width, height)
+            child = mutate(child, width, height)
+            next_gen.append(child)
+            
+        population = next_gen
+
+    # Return final blended image using the best mask
+    best_mask = scored[0][1]
+    blended = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            a = best_mask[y][x]
+            r = int(a * fg[y][x][0] + (1 - a) * bg[y][x][0])
+            g = int(a * fg[y][x][1] + (1 - a) * bg[y][x][1])
+            b = int(a * fg[y][x][2] + (1 - a) * bg[y][x][2])
+            row.append([r, g, b])
+        blended.append(row)
+    return blended
+
+# ==========================================
+# 3. EXAMPLE USAGE (WITH SYNTHETIC IMAGES)
+# ==========================================
+if __name__ == "__main__":
+    W, H = 32, 32  # Kept small for pure-Python speed
+    
+    # Create a solid Red foreground and solid Blue background
+    foreground = [[[255, 0, 0] for _ in range(W)] for _ in range(H)]
+    background = [[[0, 0, 255] for _ in range(W)] for _ in range(H)]
+    
+    save_ppm("fg.ppm", foreground)
+    save_ppm("bg.ppm", background)
+    
+    fg_img, _, _ = load_ppm("fg.ppm")
+    bg_img, _, _ = load_ppm("bg.ppm")
+    
+    result = diffuse_images_ga(fg_img, bg_img, generations=150, pop_size=30)
+    save_ppm("diffused_output.ppm", result)
+    print("Saved diffused_output.ppm successfully.")
