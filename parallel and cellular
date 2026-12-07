@@ -1,0 +1,121 @@
+import random
+
+def generate_sample_scan(rows, cols):
+    """Creates a simulated 2D MRI pixel intensity grid (0-255) without external libs."""
+    # Base healthy tissue intensity (values between 40 and 80)
+    grid = [[random.randint(40, 80) for _ in range(cols)] for _ in range(rows)]
+    
+    # Inject a simulated high-density tumor cluster in the center
+    for r in range(rows // 3, (rows // 3) + 4):
+        for c in range(cols // 3, (cols // 3) + 5):
+            grid[r][c] = random.randint(190, 245)
+            
+    # Inject a small benign noise artifact (single bright pixel)
+    grid[1][1] = 210
+    return grid
+
+def evaluate_cell(grid, r, c, threshold):
+    """
+    Cellular rule: A cell is flagged as abnormal if its intensity exceeds the 
+    threshold AND at least 2 of its 8 neighbors also exceed the threshold.
+    """
+    rows, cols = len(grid), len(grid[0])
+    if grid[r][c] < threshold:
+        return 0
+
+    abnormal_neighbors = 0
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr == 0 and dc == 0:
+                continue
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < rows and 0 <= nc < cols:
+                if grid[nr][nc] >= threshold:
+                    abnormal_neighbors += 1
+
+    return 1 if abnormal_neighbors >= 2 else 0
+
+def parallel_cellular_step(grid, threshold=180):
+    """
+    Simulates parallel execution: Evaluates all cells synchronously against 
+    the current state before updating the next state grid.
+    """
+    rows, cols = len(grid), len(grid[0])
+    # List comprehension evaluates every cell independently using the read-only 'grid'
+    next_state = [
+        [evaluate_cell(grid, r, c, threshold) for c in range(cols)]
+        for r in range(rows)
+    ]
+    return next_state
+
+def group_tumor_clusters(binary_grid):
+    """Groups connected abnormal cells to measure distinct tumor regions."""
+    rows, cols = len(binary_grid), len(binary_grid[0])
+    visited = [[False for _ in range(cols)] for _ in range(rows)]
+    clusters = []
+
+    for r in range(rows):
+        for c in range(cols):
+            if binary_grid[r][c] == 1 and not visited[r][c]:
+                # Iterative flood-fill to isolate a single tumor mass
+                cluster_coords = []
+                stack = [(r, c)]
+                visited[r][c] = True
+
+                while stack:
+                    curr_r, curr_c = stack.pop()
+                    cluster_coords.append((curr_r, curr_c))
+
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            nr, nc = curr_r + dr, curr_c + dc
+                            if (0 <= nr < rows and 0 <= nc < cols and 
+                                not visited[nr][nc] and binary_grid[nr][nc] == 1):
+                                visited[nr][nc] = True
+                                stack.append((nr, nc))
+                clusters.append(cluster_coords)
+    return clusters
+
+def generate_detection_report(raw_grid, processed_grid, clusters):
+    """Formats the cellular analysis into a readable summary report."""
+    total_cells = len(raw_grid) * len(raw_grid[0])
+    abnormal_cells = sum(sum(row) for row in processed_grid)
+    coverage_pct = (abnormal_cells / total_cells) * 100
+
+    print("=" * 45)
+    print("   CELLULAR PARALLEL TUMOR DETECTION REPORT")
+    print("=" * 45)
+    print(f"Grid Dimensions     : {len(raw_grid)}x{len(raw_grid[0])} ({total_cells} cells)")
+    print(f"Abnormal Cells      : {abnormal_cells} ({coverage_pct:.2f}% area)")
+    print(f"Detected Regions    : {len(clusters)}")
+    print("-" * 45)
+
+    if not clusters:
+        print("Status: NORMAL - No cohesive tumor masses detected.")
+    else:
+        print("Status: ALERT - Potential tumor mass(es) isolated.\n")
+        for idx, coords in enumerate(clusters, 1):
+            # Calculate bounding box and average intensity
+            min_r = min(r for r, _ in coords)
+            max_r = max(r for r, _ in coords)
+            min_c = min(c for _, c in coords)
+            max_c = max(c for _, c in coords)
+            avg_intensity = sum(raw_grid[r][c] for r, c in coords) / len(coords)
+
+            print(f"Region #{idx}:")
+            print(f"  - Mass Size       : {len(coords)} cellular units")
+            print(f"  - Bounding Box    : Rows [{min_r}-{max_r}], Cols [{min_c}-{max_c}]")
+            print(f"  - Mean Density    : {avg_intensity:.1f} / 255")
+    print("=" * 45)
+
+# --- Execution ---
+if __name__ == "__main__":
+    # 1. Load 12x12 image matrix
+    scan_matrix = generate_sample_scan(12, 12)
+    
+    # 2. Run 2 synchronous cellular iterations to filter noise and solidify edges
+    state_1 = parallel_cellular_step(scan_matrix, threshold=180)
+    
+    # 3. Extract connected tumor regions and print report
+    detected_clusters = group_tumor_clusters(state_1)
+    generate_detection_report(scan_matrix, state_1, detected_clusters)
